@@ -48,6 +48,14 @@ pub(crate) fn dispatch_load_entries(app: &mut App) {
                     });
                     return;
                 }
+                FeedRow::ArchivedHeader { .. } => {
+                    let _ = app.dispatch(Action::LoadArchivedEntries {
+                        unread_only: app.state.unread_only,
+                        saved_only: app.state.saved_only,
+                        since: app.since_cutoff(),
+                    });
+                    return;
+                }
                 FeedRow::FeedItem { .. } => {}
             }
         }

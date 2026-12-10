@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Archive feeds**: Press `A` in the Feeds panel to archive a feed that no longer works (e.g. a blog that has closed). Archived feeds are skipped by every refresh (`r`, per-category refresh and the automatic interval) and are listed in a virtual *Archived* section at the end of the Feeds panel, collapsed by default (`Space` expands it). Their entries are kept and can still be read: selecting the *Archived* header shows the entries of all archived feeds. Archiving does not touch the feed's category, so unarchiving returns it to where it was. An archived feed cannot be assigned to a category (`c`) until it is unarchived
+
+### Internal
+
+- Schema migration v6: `feeds.archived` column (`INTEGER NOT NULL DEFAULT 0`)
+- `Feed.archived`; `Repo::set_feed_archived`, `Repo::archived_entries_filtered`, `Repo::count_archived_entries`; category and uncategorized entry queries and counts exclude archived feeds
+- `FeedRow::ArchivedHeader`, `AppState::archived_collapsed`; `Action::SetFeedArchived`, `Action::LoadArchivedEntries`, `Action::ToggleArchivedCollapse`; `DbCommand::SetFeedArchived`, `DbCommand::ArchivedEntriesFiltered`, `DbCommand::CountArchivedEntries`
+- New i18n strings (`archived_section`, `feed_archived`, `feed_unarchived`, `archived_feed_cannot_be_grouped`, `help_toggle_archive`) in English and Catalan
+
 ## [1.6.1] - 2026-09-24
 
 ### Fixed

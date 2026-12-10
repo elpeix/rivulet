@@ -26,6 +26,10 @@ pub enum DbCommand {
         feed_id: i64,
         bypass: bool,
     },
+    SetFeedArchived {
+        feed_id: i64,
+        archived: bool,
+    },
     ListFeeds,
     UpdateFeed(Feed),
     UpdateFeedFetchState {
@@ -110,6 +114,13 @@ pub enum DbCommand {
         sort_mode: SortMode,
     },
     CountEntriesForGroup(Option<i64>),
+    ArchivedEntriesFiltered {
+        unread_only: bool,
+        saved_only: bool,
+        since: Option<i64>,
+        sort_mode: SortMode,
+    },
+    CountArchivedEntries,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +194,9 @@ fn handle_command(repo: &Repo, command: DbCommand) -> DbResponse {
         }
         DbCommand::SetFeedBypassCache { feed_id, bypass } => {
             DbResponse::Ok(map_result(repo.set_feed_bypass_cache(feed_id, bypass)))
+        }
+        DbCommand::SetFeedArchived { feed_id, archived } => {
+            DbResponse::Ok(map_result(repo.set_feed_archived(feed_id, archived)))
         }
         DbCommand::ListFeeds => DbResponse::Feeds(map_result(repo.list_feeds())),
         DbCommand::UpdateFeed(feed) => DbResponse::Ok(map_result(repo.update_feed(&feed))),
@@ -286,6 +300,20 @@ fn handle_command(repo: &Repo, command: DbCommand) -> DbResponse {
         ))),
         DbCommand::CountEntriesForGroup(group_id) => {
             DbResponse::Count(map_result(repo.count_entries_for_group(group_id)))
+        }
+        DbCommand::ArchivedEntriesFiltered {
+            unread_only,
+            saved_only,
+            since,
+            sort_mode,
+        } => DbResponse::Entries(map_result(repo.archived_entries_filtered(
+            unread_only,
+            saved_only,
+            since,
+            sort_mode,
+        ))),
+        DbCommand::CountArchivedEntries => {
+            DbResponse::Count(map_result(repo.count_archived_entries()))
         }
         DbCommand::AllEntriesFiltered {
             unread_only,

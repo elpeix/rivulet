@@ -23,6 +23,7 @@ pub struct Feed {
     pub last_checked_at: Option<i64>,
     pub group_id: Option<i64>,
     pub bypass_cache: bool,
+    pub archived: bool,
 }
 
 impl Feed {

@@ -889,6 +889,7 @@ mod tests {
             last_checked_at: None,
             group_id: None,
             bypass_cache: false,
+            archived: false,
         }];
         app.state.rebuild_feed_rows();
         app.state.selected_feed = Some(1);

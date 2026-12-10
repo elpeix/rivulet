@@ -21,6 +21,11 @@ pub enum Action {
         saved_only: bool,
         since: Option<i64>,
     },
+    LoadArchivedEntries {
+        unread_only: bool,
+        saved_only: bool,
+        since: Option<i64>,
+    },
     RefreshFeeds,
     RefreshFeed(i64),
     RefreshFeedsByGroup(Option<i64>),
@@ -50,6 +55,10 @@ pub enum Action {
     SetFeedBypassCache {
         feed_id: i64,
         bypass: bool,
+    },
+    SetFeedArchived {
+        feed_id: i64,
+        archived: bool,
     },
     MarkRead(i64),
     MarkUnread(i64),
@@ -93,6 +102,7 @@ pub enum Action {
         id_b: i64,
     },
     ToggleGroupCollapse(i64),
+    ToggleArchivedCollapse,
     ResizePanel(i8),
     ToggleLayout,
     UpdateTotalEntryCount(i64),

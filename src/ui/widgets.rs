@@ -225,6 +225,35 @@ pub fn feeds_list<'a>(
                 ]);
                 Some(ListItem::new(line))
             }
+            FeedRow::ArchivedHeader { unread } => {
+                let arrow = if state.archived_collapsed {
+                    "\u{25b6}"
+                } else {
+                    "\u{25bc}"
+                };
+                let counter = if *unread > 0 {
+                    format!("{unread}")
+                } else {
+                    String::new()
+                };
+                let available = max_width;
+                let prefix = format!("{arrow} ");
+                let title_max = available
+                    .saturating_sub(str_width(&prefix))
+                    .saturating_sub(str_width(&counter));
+                let truncated = truncate_with_ellipsis(&lang.archived_section, title_max);
+                let used = str_width(&prefix) + str_width(&truncated) + str_width(&counter);
+                let gap = available.saturating_sub(used);
+                let line = Line::from(vec![
+                    Span::styled(
+                        format!("{prefix}{truncated}"),
+                        Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(counter, theme.dim_style()),
+                ]);
+                Some(ListItem::new(line))
+            }
             FeedRow::FeedItem { feed_index } => {
                 let feed = state.feeds.get(*feed_index)?;
                 let unread = state.unread_counts.get(&feed.id).copied().unwrap_or(0);

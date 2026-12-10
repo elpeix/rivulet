@@ -66,6 +66,14 @@ pub fn handle_mouse(app: &mut App, event: MouseEvent, area: ratatui::layout::Rec
                                     since: app.since_cutoff(),
                                 });
                             }
+                            FeedRow::ArchivedHeader { .. } => {
+                                app.state.selected_feed_row_index = Some(row_idx);
+                                let _ = app.dispatch(Action::LoadArchivedEntries {
+                                    unread_only: app.state.unread_only,
+                                    saved_only: app.state.saved_only,
+                                    since: app.since_cutoff(),
+                                });
+                            }
                             FeedRow::FeedItem { feed_index } => {
                                 if let Some(feed_id) =
                                     app.state.feeds.get(*feed_index).map(|f| f.id)

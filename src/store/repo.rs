@@ -19,6 +19,7 @@ enum GroupScope {
     All,
     Group(i64),
     Ungrouped,
+    Archived,
 }
 
 struct EntryFilter {
@@ -92,7 +93,7 @@ impl Repo {
     pub fn get_feed(&self, feed_id: i64) -> Result<Option<Feed>> {
         self.conn
             .query_row(
-                "SELECT id, title, custom_title, url, etag, last_modified, last_checked_at, group_id, bypass_cache FROM feeds WHERE id = ?1;",
+                "SELECT id, title, custom_title, url, etag, last_modified, last_checked_at, group_id, bypass_cache, archived FROM feeds WHERE id = ?1;",
                 params![feed_id],
                 map_feed_row,
             )
@@ -101,7 +102,7 @@ impl Repo {
 
     pub fn list_feeds(&self) -> Result<Vec<Feed>> {
         let mut stmt = self.conn.prepare(
-            "SELECT f.id, f.title, f.custom_title, f.url, f.etag, f.last_modified, f.last_checked_at, f.group_id, f.bypass_cache
+            "SELECT f.id, f.title, f.custom_title, f.url, f.etag, f.last_modified, f.last_checked_at, f.group_id, f.bypass_cache, f.archived
              FROM feeds f
              LEFT JOIN groups g ON g.id = f.group_id
              ORDER BY COALESCE(g.position, 999999), g.name, LOWER(COALESCE(f.custom_title, f.title));",
@@ -206,6 +207,14 @@ impl Repo {
         self.conn.execute(
             "UPDATE feeds SET bypass_cache = ?1 WHERE id = ?2;",
             params![bypass, feed_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_feed_archived(&self, feed_id: i64, archived: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE feeds SET archived = ?1 WHERE id = ?2;",
+            params![archived, feed_id],
         )?;
         Ok(())
     }
@@ -343,10 +352,13 @@ impl Repo {
             GroupScope::All => {}
             GroupScope::Group(gid) => {
                 values.push(Value::Integer(gid));
-                conditions.push(format!("f.group_id = ?{}", values.len()));
+                conditions.push(format!("f.group_id = ?{} AND f.archived = 0", values.len()));
             }
             GroupScope::Ungrouped => {
-                conditions.push("f.group_id IS NULL".to_string());
+                conditions.push("f.group_id IS NULL AND f.archived = 0".to_string());
+            }
+            GroupScope::Archived => {
+                conditions.push("f.archived = 1".to_string());
             }
         }
         if let Some(ref query) = filter.search {
@@ -435,15 +447,41 @@ impl Repo {
         })
     }
 
+    pub fn archived_entries_filtered(
+        &self,
+        unread_only: bool,
+        saved_only: bool,
+        since: Option<i64>,
+        sort_mode: SortMode,
+    ) -> Result<Vec<Entry>> {
+        self.query_entries(&EntryFilter {
+            feed_id: None,
+            group_scope: GroupScope::Archived,
+            search: None,
+            unread_only,
+            saved_only,
+            since,
+            sort_mode,
+        })
+    }
+
+    pub fn count_archived_entries(&self) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.archived = 1;",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     pub fn count_entries_for_group(&self, group_id: Option<i64>) -> Result<i64> {
         match group_id {
             Some(gid) => self.conn.query_row(
-                "SELECT COUNT(*) FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.group_id = ?1;",
+                "SELECT COUNT(*) FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.group_id = ?1 AND f.archived = 0;",
                 params![gid],
                 |row| row.get(0),
             ),
             None => self.conn.query_row(
-                "SELECT COUNT(*) FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.group_id IS NULL;",
+                "SELECT COUNT(*) FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.group_id IS NULL AND f.archived = 0;",
                 [],
                 |row| row.get(0),
             ),
@@ -583,6 +621,7 @@ fn map_feed_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Feed> {
         last_checked_at: row.get(6)?,
         group_id: row.get(7)?,
         bypass_cache: row.get(8)?,
+        archived: row.get(9)?,
     })
 }
 
@@ -701,6 +740,116 @@ mod tests {
 
         repo.set_feed_bypass_cache(feed.id, false).unwrap();
         assert!(!repo.get_feed(feed.id).unwrap().unwrap().bypass_cache);
+    }
+
+    #[test]
+    fn set_feed_archived_persists() {
+        let repo = test_repo();
+        let feed = repo
+            .create_feed(&sample_feed("https://example.com/rss"))
+            .unwrap();
+        assert!(!feed.archived);
+
+        repo.set_feed_archived(feed.id, true).unwrap();
+        assert!(repo.get_feed(feed.id).unwrap().unwrap().archived);
+        assert!(repo.list_feeds().unwrap()[0].archived);
+
+        repo.set_feed_archived(feed.id, false).unwrap();
+        assert!(!repo.get_feed(feed.id).unwrap().unwrap().archived);
+    }
+
+    #[test]
+    fn archiving_keeps_group_and_entries() {
+        let repo = test_repo();
+        let group = repo
+            .create_group(&NewGroup {
+                name: "Tech".to_string(),
+                position: 0,
+                created_at: 0,
+            })
+            .unwrap();
+        let feed = repo
+            .create_feed(&sample_feed("https://example.com/rss"))
+            .unwrap();
+        repo.set_feed_group(feed.id, Some(group.id)).unwrap();
+        repo.upsert_entries(&[sample_entry(feed.id, "guid-1", "First", 1)])
+            .unwrap();
+
+        repo.set_feed_archived(feed.id, true).unwrap();
+        repo.set_feed_archived(feed.id, false).unwrap();
+
+        let restored = repo.get_feed(feed.id).unwrap().unwrap();
+        assert_eq!(restored.group_id, Some(group.id));
+        assert_eq!(repo.count_entries_for_feed(feed.id).unwrap(), 1);
+    }
+
+    #[test]
+    fn group_scopes_exclude_archived_feeds() {
+        let repo = test_repo();
+        let group = repo
+            .create_group(&NewGroup {
+                name: "Tech".to_string(),
+                position: 0,
+                created_at: 0,
+            })
+            .unwrap();
+        let active = repo
+            .create_feed(&sample_feed("https://a.test/rss"))
+            .unwrap();
+        let archived = repo
+            .create_feed(&sample_feed("https://b.test/rss"))
+            .unwrap();
+        let ungrouped_archived = repo
+            .create_feed(&sample_feed("https://c.test/rss"))
+            .unwrap();
+        repo.set_feed_group(active.id, Some(group.id)).unwrap();
+        repo.set_feed_group(archived.id, Some(group.id)).unwrap();
+        repo.upsert_entries(&[
+            sample_entry(active.id, "a", "A", 1),
+            sample_entry(archived.id, "b", "B", 2),
+            sample_entry(ungrouped_archived.id, "c", "C", 3),
+        ])
+        .unwrap();
+        repo.set_feed_archived(archived.id, true).unwrap();
+        repo.set_feed_archived(ungrouped_archived.id, true).unwrap();
+
+        let in_group = repo
+            .entries_for_group_filtered(Some(group.id), false, false, None, SortMode::DateDesc)
+            .unwrap();
+        assert_eq!(in_group.len(), 1);
+        assert_eq!(in_group[0].feed_id, active.id);
+        assert_eq!(repo.count_entries_for_group(Some(group.id)).unwrap(), 1);
+
+        let ungrouped = repo
+            .entries_for_group_filtered(None, false, false, None, SortMode::DateDesc)
+            .unwrap();
+        assert!(ungrouped.is_empty());
+        assert_eq!(repo.count_entries_for_group(None).unwrap(), 0);
+    }
+
+    #[test]
+    fn archived_entries_only_from_archived_feeds() {
+        let repo = test_repo();
+        let active = repo
+            .create_feed(&sample_feed("https://a.test/rss"))
+            .unwrap();
+        let archived = repo
+            .create_feed(&sample_feed("https://b.test/rss"))
+            .unwrap();
+        repo.upsert_entries(&[
+            sample_entry(active.id, "a", "A", 1),
+            sample_entry(archived.id, "b1", "B1", 2),
+            sample_entry(archived.id, "b2", "B2", 3),
+        ])
+        .unwrap();
+        repo.set_feed_archived(archived.id, true).unwrap();
+
+        let entries = repo
+            .archived_entries_filtered(false, false, None, SortMode::DateDesc)
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| e.feed_id == archived.id));
+        assert_eq!(repo.count_archived_entries().unwrap(), 2);
     }
 
     #[test]

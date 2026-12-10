@@ -141,6 +141,10 @@ impl App {
                 self.send_and_handle(DbCommand::SetFeedBypassCache { feed_id, bypass })?;
                 self.send_and_handle(DbCommand::ListFeeds)?;
             }
+            Action::SetFeedArchived { feed_id, archived } => {
+                self.send_and_handle(DbCommand::SetFeedArchived { feed_id, archived })?;
+                self.send_and_handle(DbCommand::ListFeeds)?;
+            }
             Action::DeleteFeed(feed_id) => {
                 self.send_and_handle(DbCommand::DeleteFeed(feed_id))?;
                 self.send_and_handle(DbCommand::ListFeeds)?;
@@ -172,6 +176,13 @@ impl App {
                 since,
             } => {
                 self.load_entries_for_group(group_id, unread_only, saved_only, since)?;
+            }
+            Action::LoadArchivedEntries {
+                unread_only,
+                saved_only,
+                since,
+            } => {
+                self.load_archived_entries(unread_only, saved_only, since)?;
             }
             Action::SetSearchQuery(query) => self.set_search_query(query)?,
             Action::ToggleUnreadFilter => self.state.reduce(Action::ToggleUnreadFilter),
@@ -424,6 +435,29 @@ impl App {
         Ok(())
     }
 
+    fn load_archived_entries(
+        &mut self,
+        unread_only: bool,
+        saved_only: bool,
+        since: Option<i64>,
+    ) -> Result<(), DbWorkerError> {
+        self.state.viewing_group = true;
+        self.state.selected_feed = None;
+        self.state.selected_feed_index = None;
+        let response = self.db.send(DbCommand::ArchivedEntriesFiltered {
+            unread_only,
+            saved_only,
+            since,
+            sort_mode: self.state.sort_mode,
+        })?;
+        self.handle_db_response(response);
+        let count_resp = self.db.send(DbCommand::CountArchivedEntries)?;
+        if let DbResponse::Count(Ok(count)) = count_resp {
+            self.state.reduce(Action::UpdateTotalEntryCount(count));
+        }
+        Ok(())
+    }
+
     fn set_search_query(&mut self, query: String) -> Result<(), DbWorkerError> {
         self.state.reduce(Action::SetSearchQuery(query.clone()));
         let since = self.since_cutoff();
@@ -506,14 +540,20 @@ impl App {
 
         let response = self.db.send(DbCommand::ListFeeds)?;
         self.handle_db_response(response);
-        if self.state.feeds.is_empty() {
+        let feeds: Vec<Feed> = self
+            .state
+            .feeds
+            .iter()
+            .filter(|f| !f.archived)
+            .cloned()
+            .collect();
+        if feeds.is_empty() {
             self.state
                 .reduce(Action::SetStatus(self.lang.no_feeds_to_refresh.to_string()));
             return Ok(());
         }
 
-        info!("Refreshing {} feeds", self.state.feeds.len());
-        let feeds: Vec<Feed> = self.state.feeds.clone();
+        info!("Refreshing {} feeds", feeds.len());
         self.spawn_refresh(feeds)
     }
 
@@ -552,7 +592,7 @@ impl App {
             .state
             .feeds
             .iter()
-            .filter(|f| f.group_id == group_id)
+            .filter(|f| f.group_id == group_id && !f.archived)
             .cloned()
             .collect();
 
@@ -834,6 +874,14 @@ impl App {
                             sort_mode,
                         })?
                     }
+                    Some(state::FeedRow::ArchivedHeader { .. }) => {
+                        self.db.send(DbCommand::ArchivedEntriesFiltered {
+                            unread_only,
+                            saved_only,
+                            since,
+                            sort_mode,
+                        })?
+                    }
                     _ => self.db.send(DbCommand::AllEntriesFiltered {
                         unread_only,
                         saved_only,
@@ -1063,6 +1111,136 @@ mod tests {
 
         // Only 1 feed matched group 10
         assert_eq!(complete.refreshed + complete.errors, 1);
+    }
+
+    fn create_test_feed(app: &mut App, url: &str) -> i64 {
+        let _ = app.db.send(DbCommand::CreateFeed(NewFeed {
+            title: Some(url.to_string()),
+            url: url.to_string(),
+            created_at: 0,
+        }));
+        let _ = app.dispatch(Action::LoadFeeds);
+        app.state
+            .feeds
+            .iter()
+            .find(|f| f.url == url)
+            .map(|f| f.id)
+            .expect("feed created")
+    }
+
+    #[test]
+    fn set_feed_archived_persists_and_reloads_feeds() {
+        let mut app = test_app();
+        let feed_id = create_test_feed(&mut app, "http://invalid.test/a.xml");
+
+        app.dispatch(Action::SetFeedArchived {
+            feed_id,
+            archived: true,
+        })
+        .unwrap();
+        assert!(app.state.feeds[0].archived);
+
+        app.dispatch(Action::SetFeedArchived {
+            feed_id,
+            archived: false,
+        })
+        .unwrap();
+        assert!(!app.state.feeds[0].archived);
+    }
+
+    #[test]
+    fn refresh_feeds_skips_archived() {
+        let mut app = test_app();
+        create_test_feed(&mut app, "http://invalid.test/a.xml");
+        let archived = create_test_feed(&mut app, "http://invalid.test/b.xml");
+        app.dispatch(Action::SetFeedArchived {
+            feed_id: archived,
+            archived: true,
+        })
+        .unwrap();
+
+        app.dispatch(Action::RefreshFeeds).unwrap();
+        assert!(app.refreshing());
+
+        let rx = app.refresh_rx.as_ref().unwrap();
+        let complete = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        app.refresh_rx = None;
+        assert_eq!(complete.refreshed + complete.errors, 1);
+    }
+
+    #[test]
+    fn refresh_feeds_with_only_archived_is_noop() {
+        let mut app = test_app();
+        let feed_id = create_test_feed(&mut app, "http://invalid.test/a.xml");
+        app.dispatch(Action::SetFeedArchived {
+            feed_id,
+            archived: true,
+        })
+        .unwrap();
+
+        app.dispatch(Action::RefreshFeeds).unwrap();
+        assert!(!app.refreshing());
+        let status = app.state.status.as_ref().expect("status");
+        assert!(status.message.contains("No feeds to refresh"));
+    }
+
+    #[test]
+    fn refresh_feeds_by_group_skips_archived() {
+        let mut app = test_app();
+        create_test_feed(&mut app, "http://invalid.test/a.xml");
+        let archived = create_test_feed(&mut app, "http://invalid.test/b.xml");
+        app.dispatch(Action::SetFeedArchived {
+            feed_id: archived,
+            archived: true,
+        })
+        .unwrap();
+
+        app.dispatch(Action::RefreshFeedsByGroup(None)).unwrap();
+        let rx = app.refresh_rx.as_ref().unwrap();
+        let complete = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        app.refresh_rx = None;
+        assert_eq!(complete.refreshed + complete.errors, 1);
+    }
+
+    #[test]
+    fn load_archived_entries_shows_only_archived_feeds() {
+        let mut app = test_app();
+        let active = create_test_feed(&mut app, "http://invalid.test/a.xml");
+        let archived = create_test_feed(&mut app, "http://invalid.test/b.xml");
+        let entry = |feed_id: i64, guid: &str| crate::store::models::NewEntry {
+            feed_id,
+            guid: guid.to_string(),
+            title: Some(guid.to_string()),
+            url: None,
+            author: None,
+            published_at: None,
+            fetched_at: 1,
+            summary: None,
+            content: None,
+            content_text: None,
+            hash: None,
+        };
+        let _ = app.db.send(DbCommand::UpsertEntries(vec![
+            entry(active, "a"),
+            entry(archived, "b"),
+        ]));
+        app.dispatch(Action::SetFeedArchived {
+            feed_id: archived,
+            archived: true,
+        })
+        .unwrap();
+
+        app.dispatch(Action::LoadArchivedEntries {
+            unread_only: false,
+            saved_only: false,
+            since: None,
+        })
+        .unwrap();
+
+        assert!(app.state.viewing_group);
+        assert_eq!(app.state.entries.len(), 1);
+        assert_eq!(app.state.entries[0].feed_id, archived);
+        assert_eq!(app.state.total_entry_count, 1);
     }
 
     #[test]

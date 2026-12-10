@@ -198,6 +198,7 @@ mod tests {
                 last_checked_at: None,
                 group_id: Some(1),
                 bypass_cache: false,
+                archived: false,
             },
             Feed {
                 id: 2,
@@ -209,6 +210,7 @@ mod tests {
                 last_checked_at: None,
                 group_id: None,
                 bypass_cache: false,
+                archived: false,
             },
         ];
 

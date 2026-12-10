@@ -593,6 +593,7 @@ fn draw_help_modal(
         row("R", &lang.help_mark_feed_read, "S", &lang.help_cycle_sort),
         row("i", &lang.help_feed_info, ".", &lang.help_toggle_read_feeds),
         row("t", &lang.help_toggle_time, "B", &lang.help_toggle_bypass),
+        row("A", &lang.help_toggle_archive, "", ""),
         Line::from(""),
         heading(&lang.help_entries),
         separator.clone(),

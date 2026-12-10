@@ -25,6 +25,7 @@ A terminal RSS reader built with Rust and [ratatui](https://github.com/ratatui-o
 - **OPML import/export** — Migrate feeds from/to other RSS readers
 - **Auto-refresh** — Configurable periodic refresh (default: 30 min)
 - **Per-feed cache bypass** — Toggle with `B` to force a fresh fetch from feeds served stale by a misconfigured proxy cache
+- **Archive feeds** — Press `A` to archive a feed whose blog has closed: it stops being refreshed and moves to a collapsible *Archived* section, keeping its entries. Unarchiving returns it to its category
 - **Themes** — Terminal-adaptive (default), dark, light, and custom themes
 - **i18n** — English and Catalan
 - **Local SQLite storage** — No external services required
@@ -98,6 +99,7 @@ Categories are preserved during import and export.
 | `.`                 | Hide/show read feeds                                      |
 | `t`                 | Toggle time filter                                        |
 | `B`                 | Toggle cache bypass for feed                              |
+| `A`                 | Archive / unarchive feed                                  |
 | **Entries**         |                                                           |
 | `m`                 | Toggle read/unread                                        |
 | `M`                 | Mark all visible as read (asks for confirmation)          |

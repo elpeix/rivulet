@@ -93,6 +93,15 @@ pub enum FeedRow {
     UngroupedHeader {
         unread: i64,
     },
+    ArchivedHeader {
+        unread: i64,
+    },
+}
+
+#[derive(Debug, Default)]
+struct UnreadSums {
+    by_group: HashMap<Option<i64>, i64>,
+    archived: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +125,7 @@ pub struct AppState {
     pub tick: usize,
     pub groups: Vec<Group>,
     pub collapsed_groups: HashSet<i64>,
+    pub archived_collapsed: bool,
     pub feed_rows: Vec<FeedRow>,
     pub selected_feed_row_index: Option<usize>,
     pub panel_ratios: [u16; 3],
@@ -186,6 +196,7 @@ impl Default for AppState {
             tick: 0,
             groups: Vec::new(),
             collapsed_groups: HashSet::new(),
+            archived_collapsed: true,
             feed_rows: Vec::new(),
             selected_feed_row_index: None,
             panel_ratios: [20, 30, 50],
@@ -475,6 +486,14 @@ impl AppState {
                     |r| matches!(r, FeedRow::GroupHeader { group_id: gid, .. } if *gid == group_id),
                 );
             }
+            Action::ToggleArchivedCollapse => {
+                self.archived_collapsed = !self.archived_collapsed;
+                self.rebuild_feed_rows();
+                self.selected_feed_row_index = self
+                    .feed_rows
+                    .iter()
+                    .position(|r| matches!(r, FeedRow::ArchivedHeader { .. }));
+            }
             Action::ResizePanel(delta) => {
                 self.resize_panel(delta);
             }
@@ -488,6 +507,7 @@ impl AppState {
             | Action::LoadEntriesFiltered { .. }
             | Action::LoadAllEntries { .. }
             | Action::LoadEntriesForGroup { .. }
+            | Action::LoadArchivedEntries { .. }
             | Action::RefreshFeeds
             | Action::RefreshFeed(_)
             | Action::RefreshFeedsByGroup(_)
@@ -497,6 +517,7 @@ impl AppState {
             | Action::RenameFeed { .. }
             | Action::SetFeedUrl { .. }
             | Action::SetFeedBypassCache { .. }
+            | Action::SetFeedArchived { .. }
             | Action::MarkRead(_)
             | Action::MarkUnread(_)
             | Action::MarkAllRead(_)
@@ -593,15 +614,19 @@ impl AppState {
         }
     }
 
-    fn unread_by_group(&self) -> HashMap<Option<i64>, i64> {
+    fn unread_sums(&self) -> UnreadSums {
         let query = self.feed_filter_query.as_deref().map(str::to_lowercase);
-        let mut sums: HashMap<Option<i64>, i64> = HashMap::new();
+        let mut sums = UnreadSums::default();
         for feed in &self.feeds {
             if !Self::feed_matches_filter(feed, query.as_deref()) {
                 continue;
             }
             let unread = self.unread_counts.get(&feed.id).copied().unwrap_or(0);
-            *sums.entry(feed.group_id).or_insert(0) += unread;
+            if feed.archived {
+                sums.archived += unread;
+            } else {
+                *sums.by_group.entry(feed.group_id).or_insert(0) += unread;
+            }
         }
         sums
     }
@@ -610,22 +635,26 @@ impl AppState {
         if self.feed_filter_query.is_none() {
             return self.total_unread;
         }
-        self.unread_by_group().values().sum()
+        let sums = self.unread_sums();
+        sums.by_group.values().sum::<i64>() + sums.archived
     }
 
     /// Update unread counters in existing feed rows without changing structure.
     /// Feeds that became empty stay visible until an explicit rebuild.
     fn update_feed_row_counts(&mut self) {
-        let sums = self.unread_by_group();
+        let sums = self.unread_sums();
         for row in &mut self.feed_rows {
             match row {
                 FeedRow::GroupHeader {
                     group_id, unread, ..
                 } => {
-                    *unread = sums.get(&Some(*group_id)).copied().unwrap_or(0);
+                    *unread = sums.by_group.get(&Some(*group_id)).copied().unwrap_or(0);
                 }
                 FeedRow::UngroupedHeader { unread } => {
-                    *unread = sums.get(&None).copied().unwrap_or(0);
+                    *unread = sums.by_group.get(&None).copied().unwrap_or(0);
+                }
+                FeedRow::ArchivedHeader { unread } => {
+                    *unread = sums.archived;
                 }
                 FeedRow::AllFeeds | FeedRow::FeedItem { .. } => {}
             }
@@ -689,15 +718,40 @@ impl AppState {
                     None => false,
                 }
             };
-        let unread_by_group = self.unread_by_group();
+        let unread_sums = self.unread_sums();
+        let unread_by_group = &unread_sums.by_group;
+        let filtering = hiding || feed_query.is_some();
+
+        let visible_archived: Vec<usize> = self
+            .feeds
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| f.archived && feed_visible(*i, &self.feeds, &self.unread_counts))
+            .map(|(i, _)| i)
+            .collect();
+        let has_archived = self.feeds.iter().any(|f| f.archived);
+        let mut archived_rows = Vec::new();
+        if has_archived && (!filtering || !visible_archived.is_empty()) {
+            archived_rows.push(FeedRow::ArchivedHeader {
+                unread: unread_sums.archived,
+            });
+            if !self.archived_collapsed {
+                archived_rows.extend(
+                    visible_archived
+                        .iter()
+                        .map(|&fi| FeedRow::FeedItem { feed_index: fi }),
+                );
+            }
+        }
 
         if self.groups.is_empty() {
             // No groups: flat list
-            for (i, _feed) in self.feeds.iter().enumerate() {
-                if feed_visible(i, &self.feeds, &self.unread_counts) {
+            for (i, feed) in self.feeds.iter().enumerate() {
+                if !feed.archived && feed_visible(i, &self.feeds, &self.unread_counts) {
                     self.feed_rows.push(FeedRow::FeedItem { feed_index: i });
                 }
             }
+            self.feed_rows.extend(archived_rows);
             // Sync selected_feed_row_index (+1 offset for AllFeeds)
             if let Some(fi) = self.selected_feed_index {
                 let found = self.feed_rows.iter().position(
@@ -713,11 +767,12 @@ impl AppState {
         // Build group_id → feed indices map (O(feeds) instead of O(groups × feeds))
         let mut feeds_by_group: HashMap<Option<i64>, Vec<usize>> = HashMap::new();
         for (i, feed) in self.feeds.iter().enumerate() {
-            feeds_by_group.entry(feed.group_id).or_default().push(i);
+            if !feed.archived {
+                feeds_by_group.entry(feed.group_id).or_default().push(i);
+            }
         }
 
         // A group with no feeds at all stays visible unless a filter is narrowing the list
-        let filtering = hiding || feed_query.is_some();
         let has_visible_feeds = |indices: Option<&Vec<usize>>, feeds: &[Feed]| -> bool {
             indices.is_some_and(|indices| {
                 indices
@@ -761,6 +816,8 @@ impl AppState {
                 }
             }
         }
+
+        self.feed_rows.extend(archived_rows);
 
         // Update selected_feed_row_index to match selected_feed
         if let Some(feed_id) = self.selected_feed {
@@ -872,6 +929,7 @@ mod tests {
             last_checked_at: None,
             group_id,
             bypass_cache: false,
+            archived: false,
         }
     }
 
@@ -1039,6 +1097,152 @@ mod tests {
         state.reduce(Action::ToggleGroupCollapse(100));
         assert!(!state.collapsed_groups.contains(&100));
         assert_eq!(state.feed_rows.len(), 3);
+    }
+
+    fn archived_feed(id: i64, title: &str, group_id: Option<i64>) -> Feed {
+        Feed {
+            archived: true,
+            ..sample_feed(id, title, group_id)
+        }
+    }
+
+    fn tech_group() -> Group {
+        Group {
+            id: 100,
+            name: "Tech".to_string(),
+            position: 0,
+        }
+    }
+
+    fn row_kinds(state: &AppState) -> Vec<String> {
+        state
+            .feed_rows
+            .iter()
+            .map(|row| match row {
+                FeedRow::AllFeeds => "all".to_string(),
+                FeedRow::GroupHeader { name, .. } => format!("group:{name}"),
+                FeedRow::UngroupedHeader { .. } => "ungrouped".to_string(),
+                FeedRow::ArchivedHeader { .. } => "archived".to_string(),
+                FeedRow::FeedItem { feed_index } => {
+                    format!("feed:{}", state.feeds[*feed_index].id)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn archived_feeds_go_to_collapsed_archived_section() {
+        let mut state = AppState::default();
+        state.reduce(Action::FeedsLoaded(vec![
+            sample_feed(1, "A", Some(100)),
+            archived_feed(2, "B", Some(100)),
+            archived_feed(3, "C", None),
+        ]));
+        state.reduce(Action::GroupsLoaded(vec![tech_group()]));
+        state.flush_feed_rows();
+
+        assert_eq!(
+            row_kinds(&state),
+            ["all", "group:Tech", "feed:1", "archived"]
+        );
+    }
+
+    #[test]
+    fn toggle_archived_collapse_shows_archived_feeds() {
+        let mut state = AppState::default();
+        state.reduce(Action::FeedsLoaded(vec![
+            sample_feed(1, "A", Some(100)),
+            archived_feed(2, "B", Some(100)),
+            archived_feed(3, "C", None),
+        ]));
+        state.reduce(Action::GroupsLoaded(vec![tech_group()]));
+        state.flush_feed_rows();
+
+        state.reduce(Action::ToggleArchivedCollapse);
+        assert_eq!(
+            row_kinds(&state),
+            [
+                "all",
+                "group:Tech",
+                "feed:1",
+                "archived",
+                "feed:2",
+                "feed:3"
+            ]
+        );
+        assert_eq!(state.selected_feed_row_index, Some(3));
+
+        state.reduce(Action::ToggleArchivedCollapse);
+        assert_eq!(
+            row_kinds(&state),
+            ["all", "group:Tech", "feed:1", "archived"]
+        );
+    }
+
+    #[test]
+    fn archived_section_in_flat_mode() {
+        let mut state = AppState::default();
+        state.reduce(Action::FeedsLoaded(vec![
+            sample_feed(1, "A", None),
+            archived_feed(2, "B", None),
+        ]));
+        state.flush_feed_rows();
+        assert_eq!(row_kinds(&state), ["all", "feed:1", "archived"]);
+
+        state.reduce(Action::ToggleArchivedCollapse);
+        assert_eq!(row_kinds(&state), ["all", "feed:1", "archived", "feed:2"]);
+    }
+
+    #[test]
+    fn no_archived_section_without_archived_feeds() {
+        let mut state = AppState::default();
+        state.reduce(Action::FeedsLoaded(vec![sample_feed(1, "A", None)]));
+        state.flush_feed_rows();
+        assert_eq!(row_kinds(&state), ["all", "feed:1"]);
+    }
+
+    #[test]
+    fn archived_unread_counts_go_to_archived_header() {
+        let mut state = AppState::default();
+        state.reduce(Action::FeedsLoaded(vec![
+            sample_feed(1, "A", Some(100)),
+            archived_feed(2, "B", Some(100)),
+        ]));
+        state.reduce(Action::GroupsLoaded(vec![tech_group()]));
+        state.reduce(Action::UpdateUnreadCounts(vec![(1, 3), (2, 5)]));
+        state.flush_feed_rows();
+
+        assert!(
+            state
+                .feed_rows
+                .iter()
+                .any(|r| matches!(r, FeedRow::GroupHeader { unread: 3, .. }))
+        );
+        assert!(
+            state
+                .feed_rows
+                .iter()
+                .any(|r| matches!(r, FeedRow::ArchivedHeader { unread: 5 }))
+        );
+    }
+
+    #[test]
+    fn filtering_hides_archived_header_without_matching_feeds() {
+        let mut state = AppState::default();
+        state.reduce(Action::FeedsLoaded(vec![
+            sample_feed(1, "Alpha", None),
+            archived_feed(2, "Beta", None),
+        ]));
+        state.feed_filter_query = Some("alpha".to_string());
+        state.rebuild_feed_rows();
+        assert_eq!(row_kinds(&state), ["all", "feed:1"]);
+
+        state.feed_filter_query = Some("beta".to_string());
+        state.rebuild_feed_rows();
+        assert_eq!(row_kinds(&state), ["all", "archived"]);
+
+        state.reduce(Action::ToggleArchivedCollapse);
+        assert_eq!(row_kinds(&state), ["all", "archived", "feed:2"]);
     }
 
     #[test]

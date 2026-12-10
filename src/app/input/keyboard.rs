@@ -141,11 +141,15 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char(' ') => match app.state.focus {
             Focus::Feeds => {
                 if let Some(row_idx) = app.state.selected_feed_row_index {
-                    if let Some(FeedRow::GroupHeader { group_id, .. }) =
-                        app.state.feed_rows.get(row_idx)
-                    {
-                        let gid = *group_id;
-                        let _ = app.dispatch(Action::ToggleGroupCollapse(gid));
+                    match app.state.feed_rows.get(row_idx) {
+                        Some(FeedRow::GroupHeader { group_id, .. }) => {
+                            let gid = *group_id;
+                            let _ = app.dispatch(Action::ToggleGroupCollapse(gid));
+                        }
+                        Some(FeedRow::ArchivedHeader { .. }) => {
+                            let _ = app.dispatch(Action::ToggleArchivedCollapse);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -311,6 +315,24 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
                 let _ = app.dispatch(Action::SetStatus(app.lang.no_feed_selected.to_string()));
             }
         }
+        KeyCode::Char('A') if app.state.focus == Focus::Feeds => {
+            let current = app
+                .state
+                .selected_feed_ref()
+                .map(|f| (f.id, f.archived));
+            if let Some((feed_id, archived)) = current {
+                let archived = !archived;
+                let _ = app.dispatch(Action::SetFeedArchived { feed_id, archived });
+                let status = if archived {
+                    app.lang.feed_archived.clone()
+                } else {
+                    app.lang.feed_unarchived.clone()
+                };
+                let _ = app.dispatch(Action::SetStatus(status));
+            } else {
+                let _ = app.dispatch(Action::SetStatus(app.lang.no_feed_selected.to_string()));
+            }
+        }
         KeyCode::Char('n')
             if app.state.focus == Focus::Preview && !app.state.preview_match_lines.is_empty() =>
         {
@@ -399,6 +421,16 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             app.state.input_mode = InputMode::AddFeed;
             app.state.input_buffer.clear();
             let _ = app.dispatch(Action::SetStatus(app.lang.add_feed_prompt.to_string()));
+        }
+        KeyCode::Char('c')
+            if app
+                .state
+                .selected_feed_ref()
+                .is_some_and(|f| f.archived) =>
+        {
+            let _ = app.dispatch(Action::SetStatus(
+                app.lang.archived_feed_cannot_be_grouped.clone(),
+            ));
         }
         KeyCode::Char('c') if app.state.selected_feed.is_some() => {
             app.state.input_mode = InputMode::AssignGroup;
@@ -618,6 +650,85 @@ mod tests {
         assert_eq!(app.state.input_mode, InputMode::DeleteFeed);
     }
 
+    fn app_with_selected_feed() -> (crate::app::App, i64) {
+        use crate::app::events::DbCommand;
+        use crate::store::models::NewFeed;
+
+        let mut app = test_app();
+        let _ = app.db.send(DbCommand::CreateFeed(NewFeed {
+            title: Some("Feed A".to_string()),
+            url: "http://a.test/feed.xml".to_string(),
+            created_at: 0,
+        }));
+        let _ = app.dispatch(Action::LoadFeeds);
+        let feed_id = app.state.feeds[0].id;
+        app.state.selected_feed = Some(feed_id);
+        app.state.focus = Focus::Feeds;
+        (app, feed_id)
+    }
+
+    #[test]
+    fn shift_a_archives_and_unarchives_selected_feed() {
+        let (mut app, feed_id) = app_with_selected_feed();
+
+        handle_key(&mut app, key(KeyCode::Char('A')));
+        let feed = app.state.feeds.iter().find(|f| f.id == feed_id).unwrap();
+        assert!(feed.archived);
+        let status = app.state.status.as_ref().expect("status");
+        assert_eq!(status.message, app.lang.feed_archived);
+
+        handle_key(&mut app, key(KeyCode::Char('A')));
+        let feed = app.state.feeds.iter().find(|f| f.id == feed_id).unwrap();
+        assert!(!feed.archived);
+        let status = app.state.status.as_ref().expect("status");
+        assert_eq!(status.message, app.lang.feed_unarchived);
+    }
+
+    #[test]
+    fn shift_a_without_feed_shows_error() {
+        let mut app = test_app();
+        app.state.selected_feed = None;
+        handle_key(&mut app, key(KeyCode::Char('A')));
+        let status = app.state.status.as_ref().expect("status");
+        assert!(status.message.contains(&app.lang.no_feed_selected));
+    }
+
+    #[test]
+    fn c_on_archived_feed_is_blocked() {
+        let (mut app, feed_id) = app_with_selected_feed();
+        let _ = app.dispatch(Action::SetFeedArchived {
+            feed_id,
+            archived: true,
+        });
+
+        handle_key(&mut app, key(KeyCode::Char('c')));
+        assert_eq!(app.state.input_mode, InputMode::None);
+        let status = app.state.status.as_ref().expect("status");
+        assert_eq!(status.message, app.lang.archived_feed_cannot_be_grouped);
+    }
+
+    #[test]
+    fn space_on_archived_header_toggles_collapse() {
+        let (mut app, feed_id) = app_with_selected_feed();
+        let _ = app.dispatch(Action::SetFeedArchived {
+            feed_id,
+            archived: true,
+        });
+        app.state.flush_feed_rows();
+        let header = app
+            .state
+            .feed_rows
+            .iter()
+            .position(|r| matches!(r, FeedRow::ArchivedHeader { .. }))
+            .expect("archived header");
+        app.state.selected_feed_row_index = Some(header);
+        assert!(app.state.archived_collapsed);
+
+        handle_key(&mut app, key(KeyCode::Char(' ')));
+        assert!(!app.state.archived_collapsed);
+        assert_eq!(app.state.feed_rows.len(), header + 2);
+    }
+
     #[test]
     fn esc_from_preview_to_entries() {
         let mut app = test_app();
@@ -668,6 +779,7 @@ mod tests {
                 last_checked_at: None,
                 group_id: None,
                 bypass_cache: false,
+                archived: false,
             },
             Feed {
                 id: 2,
@@ -679,6 +791,7 @@ mod tests {
                 last_checked_at: None,
                 group_id: None,
                 bypass_cache: false,
+                archived: false,
             },
         ];
         app.state.rebuild_feed_rows();
@@ -706,6 +819,7 @@ mod tests {
                 last_checked_at: None,
                 group_id: None,
                 bypass_cache: false,
+                archived: false,
             },
             Feed {
                 id: 2,
@@ -717,6 +831,7 @@ mod tests {
                 last_checked_at: None,
                 group_id: None,
                 bypass_cache: false,
+                archived: false,
             },
         ];
         app.state.rebuild_feed_rows();
