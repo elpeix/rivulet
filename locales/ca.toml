@@ -47,7 +47,7 @@ category_title = " Assigna categoria "
 categories_title = " Gestiona categories "
 help_title = " AJUDA "
 feed_info_title = " Info de la font "
-feed_info_hint = "u: edita la URL   Esc: tanca"
+feed_info_hint = "u: edita la URL   Esc/q: tanca"
 edit_feed_url_title = "Edita la URL de la font"
 
 [labels]
@@ -65,8 +65,9 @@ filter_show_read = "Mostrant tots els feeds"
 
 [instructions]
 enter_confirm_esc_cancel = "Enter per confirmar, Esc per cancel·lar"
-y_confirm_n_cancel = "s = confirma, n/Esc = cancel·la"
-group_manage_hint = "a afegeix  d elimina  r reanomena  J/K ordena  Esc tanca"
+enter_confirm_esc_q_cancel = "Enter per confirmar, Esc/q per cancel·lar"
+y_confirm_n_cancel = "s = confirma, n/q/Esc = cancel·la"
+group_manage_hint = "a afegeix  d elimina  r reanomena  J/K ordena  Esc/q tanca"
 assign_group_prompt = "Assigna grup..."
 updated_entries = "Entrades actualitzades"
 status_bar_hint = "? ajuda  q surt"

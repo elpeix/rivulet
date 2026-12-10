@@ -139,6 +139,7 @@ pub struct Lang {
 
     // Instructions
     pub enter_confirm_esc_cancel: String,
+    pub enter_confirm_esc_q_cancel: String,
     pub y_confirm_n_cancel: String,
     pub group_manage_hint: String,
     pub assign_group_prompt: String,
@@ -297,6 +298,7 @@ impl Lang {
             filter_show_read: get!(map, en, "filter_show_read"),
 
             enter_confirm_esc_cancel: get!(map, en, "enter_confirm_esc_cancel"),
+            enter_confirm_esc_q_cancel: get!(map, en, "enter_confirm_esc_q_cancel"),
             y_confirm_n_cancel: get!(map, en, "y_confirm_n_cancel"),
             group_manage_hint: get!(map, en, "group_manage_hint"),
             assign_group_prompt: get!(map, en, "assign_group_prompt"),
@@ -432,6 +434,18 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_modal_hint_mentions_q() {
+        assert_eq!(
+            Lang::from_code("en").enter_confirm_esc_q_cancel,
+            "Enter to confirm, Esc/q to cancel"
+        );
+        assert_eq!(
+            Lang::from_code("ca").enter_confirm_esc_q_cancel,
+            "Enter per confirmar, Esc/q per cancel·lar"
+        );
+    }
 
     #[test]
     fn from_code_defaults_to_english() {

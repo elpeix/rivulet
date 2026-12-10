@@ -501,7 +501,7 @@ fn draw_modal(
                 ]));
             }
             lines.push(Line::from(""));
-            lines.push(Line::from(lang.enter_confirm_esc_cancel.as_str()));
+            lines.push(Line::from(lang.enter_confirm_esc_q_cancel.as_str()));
             let text = Text::from(lines);
             frame.render_widget(modal(&lang.select_feed_title, text, theme), area);
         }

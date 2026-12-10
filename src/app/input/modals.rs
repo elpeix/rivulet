@@ -83,7 +83,7 @@ pub fn handle_input_mode(app: &mut App, key: KeyEvent) -> bool {
         }
         InputMode::FeedInfo => {
             match key.code {
-                KeyCode::Esc => {
+                KeyCode::Esc | KeyCode::Char('q') => {
                     app.state.input_mode = InputMode::None;
                     let _ = app.dispatch(Action::ClearStatus);
                 }
@@ -108,7 +108,7 @@ pub fn handle_input_mode(app: &mut App, key: KeyEvent) -> bool {
             return true;
         }
         InputMode::Discovering => {
-            if key.code == KeyCode::Esc {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
                 app.cancel_discovery();
                 let _ = app.dispatch(Action::ClearStatus);
                 return true;
@@ -148,7 +148,7 @@ pub fn handle_input_mode(app: &mut App, key: KeyEvent) -> bool {
             let _ = app.dispatch(Action::ClearStatus);
             return true;
         }
-        KeyCode::Char('n' | 'N') if mode == InputMode::DeleteFeed => {
+        KeyCode::Char('n' | 'N' | 'q') if mode == InputMode::DeleteFeed => {
             let _ = app.dispatch(Action::ClearStatus);
             return true;
         }
@@ -235,7 +235,7 @@ fn handle_add_feed_group(app: &mut App, key: KeyEvent) -> bool {
     let total_options = group_count + 1; // +1 "No category"
 
     match key.code {
-        KeyCode::Esc => {
+        KeyCode::Esc | KeyCode::Char('q') => {
             let _ = app.dispatch(Action::ClearStatus);
             return true;
         }
@@ -274,7 +274,7 @@ fn handle_assign_group(app: &mut App, key: KeyEvent) -> bool {
     let total_options = group_count + 2; // +1 ungrouped, +1 new
 
     match key.code {
-        KeyCode::Esc => {
+        KeyCode::Esc | KeyCode::Char('q') => {
             let _ = app.dispatch(Action::ClearStatus);
             return true;
         }
@@ -318,7 +318,7 @@ fn handle_manage_groups(app: &mut App, key: KeyEvent) -> bool {
     let group_count = app.state.groups.len();
 
     match key.code {
-        KeyCode::Esc => {
+        KeyCode::Esc | KeyCode::Char('q') => {
             let _ = app.dispatch(Action::ClearStatus);
             return true;
         }
@@ -468,7 +468,7 @@ fn handle_select_discovered_feed(
     group_id: Option<i64>,
 ) -> bool {
     match key.code {
-        KeyCode::Esc => {
+        KeyCode::Esc | KeyCode::Char('q') => {
             let _ = app.dispatch(Action::ClearStatus);
             return true;
         }
@@ -1138,6 +1138,117 @@ mod tests {
 
         handle_input_mode(&mut app, key(KeyCode::Backspace));
         assert!(app.state.feed_filter_query.is_none());
+    }
+
+    fn q() -> KeyEvent {
+        key(KeyCode::Char('q'))
+    }
+
+    #[test]
+    fn help_q_closes() {
+        let mut app = test_app();
+        app.state.show_help = true;
+        handle_help_key(&mut app, q());
+        assert!(!app.state.show_help);
+    }
+
+    #[test]
+    fn feed_info_q_closes() {
+        let mut app = app_with_selected_feed();
+        app.state.input_mode = InputMode::FeedInfo;
+        handle_input_mode(&mut app, q());
+        assert_eq!(app.state.input_mode, InputMode::None);
+    }
+
+    #[test]
+    fn delete_feed_q_cancels() {
+        let mut app = app_with_selected_feed();
+        app.state.input_mode = InputMode::DeleteFeed;
+        let closed = handle_input_mode(&mut app, q());
+        assert!(closed);
+        assert_eq!(app.state.feeds.len(), 1);
+    }
+
+    #[test]
+    fn mark_all_read_q_cancels() {
+        let mut app = app_with_unread_entries();
+        let closed = handle_input_mode(&mut app, q());
+        assert!(closed);
+        assert!(app.state.entries.iter().all(|e| e.read_at.is_none()));
+    }
+
+    #[test]
+    fn assign_group_q_closes() {
+        let mut app = app_with_selected_feed();
+        app.state.input_mode = InputMode::AssignGroup;
+        assert!(handle_input_mode(&mut app, q()));
+    }
+
+    #[test]
+    fn add_feed_group_q_closes() {
+        let mut app = test_app();
+        app.state.input_mode = InputMode::AddFeedGroup {
+            url: "https://example.com/feed".to_string(),
+        };
+        assert!(handle_input_mode(&mut app, q()));
+    }
+
+    #[test]
+    fn manage_groups_q_closes() {
+        let mut app = test_app();
+        app.state.input_mode = InputMode::ManageGroups;
+        assert!(handle_input_mode(&mut app, q()));
+    }
+
+    #[test]
+    fn delete_group_q_returns_to_manage() {
+        let mut app = test_app();
+        app.state.input_mode = InputMode::DeleteGroup { group_id: 1 };
+        let closed = handle_input_mode(&mut app, q());
+        assert!(!closed);
+        assert_eq!(app.state.input_mode, InputMode::ManageGroups);
+    }
+
+    #[test]
+    fn select_discovered_feed_q_closes() {
+        let mut app = test_app();
+        app.state.input_mode = InputMode::SelectDiscoveredFeed {
+            feeds: vec![crate::fetch::discovery::DiscoveredFeed {
+                url: "https://example.com/feed".to_string(),
+                title: None,
+                feed_type: crate::fetch::discovery::FeedType::Rss,
+            }],
+            group_id: None,
+        };
+        assert!(handle_input_mode(&mut app, q()));
+    }
+
+    #[test]
+    fn discovering_q_cancels() {
+        let mut app = test_app();
+        app.state.input_mode = InputMode::Discovering;
+        assert!(handle_input_mode(&mut app, q()));
+    }
+
+    #[test]
+    fn text_input_modals_type_q_instead_of_closing() {
+        let modes = [
+            InputMode::AddFeed,
+            InputMode::RenameFeed,
+            InputMode::EditFeedUrl,
+            InputMode::AddGroup,
+            InputMode::RenameGroup,
+            InputMode::PanelSearch,
+        ];
+        for mode in modes {
+            let mut app = app_with_selected_feed();
+            app.state.input_mode = mode.clone();
+            app.state.input_buffer.clear();
+            let closed = handle_input_mode(&mut app, q());
+            assert!(!closed, "{mode:?} should not close on q");
+            assert_eq!(app.state.input_mode, mode);
+            assert_eq!(app.state.input_buffer, "q");
+        }
     }
 
     #[test]

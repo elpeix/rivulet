@@ -48,7 +48,7 @@ category_title = " Assign category "
 categories_title = " Manage categories "
 help_title = " HELP "
 feed_info_title = " Feed info "
-feed_info_hint = "u: edit URL   Esc: close"
+feed_info_hint = "u: edit URL   Esc/q: close"
 edit_feed_url_title = "Edit feed URL"
 
 [labels]
@@ -66,8 +66,9 @@ filter_show_read = "Showing all feeds"
 
 [instructions]
 enter_confirm_esc_cancel = "Enter to confirm, Esc to cancel"
-y_confirm_n_cancel = "y = confirm, n/Esc = cancel"
-group_manage_hint = "a add  d delete  r rename  J/K reorder  Esc close"
+enter_confirm_esc_q_cancel = "Enter to confirm, Esc/q to cancel"
+y_confirm_n_cancel = "y = confirm, n/q/Esc = cancel"
+group_manage_hint = "a add  d delete  r rename  J/K reorder  Esc/q close"
 assign_group_prompt = "Assign group..."
 updated_entries = "Updated entries"
 status_bar_hint = "? help  q quit"

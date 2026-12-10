@@ -764,7 +764,7 @@ pub fn assign_group_modal_text(
     ]));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        lang.enter_confirm_esc_cancel.to_string(),
+        lang.enter_confirm_esc_q_cancel.to_string(),
         theme.dim_style(),
     )));
     Text::from(lines)
